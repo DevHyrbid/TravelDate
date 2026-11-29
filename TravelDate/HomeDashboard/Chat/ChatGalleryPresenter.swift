@@ -5,10 +5,9 @@
 //  MVP — Presenter owns all gallery logic (loading, grouping, filtering, uploads).
 //  ChatGalleryViewController only renders what the presenter tells it to.
 //
-//  No new backend endpoints: a "memory" is a normal chat media message.
-//    • List   → ChatAPIService.fetchMessages, keep only image/video messages
-//    • Upload → User.uploadImage (same as chat) → ChatAPIService.sendMessage(image|video)
-//  So anything shared here also appears in the chat, and vice versa.
+//  Uses the dedicated Memories APIs (see ChatMemoriesService):
+//    • List   → GET  /chat/:chatRoomId/memories
+//    • Upload → POST /chat/:chatRoomId/memories/upload (multipart, one file per request)
 //
 
 import UIKit
@@ -91,6 +90,19 @@ struct GalleryItem {
         state = .uploaded
     }
 
+    /// Builds an item from a Memories API object. Returns nil if it has no media URL.
+    init?(memory: ChatMemory) {
+        guard let url = memory.mediaUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !url.isEmpty else { return nil }
+        id = memory.id
+        kind = ChatMediaKind.isVideo(urlString: url, typeHint: memory.mediaType) ? .video : .photo
+        remoteURL = url
+        senderId = memory.userId ?? memory.user?.id ?? ""
+        senderName = memory.user?.name ?? ""
+        createdAt = ChatDate.parse(memory.createdAt)
+        state = .uploaded
+    }
+
     /// Optimistic local item shown instantly while uploading.
     init(localKind: GalleryMediaKind,
          preview: UIImage?,
@@ -135,18 +147,22 @@ final class ChatGalleryPresenter {
     /// Keep in line with what your upload endpoint accepts.
     static let maxVideoBytes: Int64 = 100 * 1024 * 1024    // 100 MB
     static let maxSelection = 10
-    private static let minItemsBeforeAutoPaging = 30
+    private static let pageSize = 50
 
     // MARK: Dependencies
     weak var view: ChatGalleryView?
     let roomId: String
-    private let service = ChatAPIService()
+    /// Group creator/admin may delete anyone's memories; everyone else only their own.
+    let canDeleteAll: Bool
+    private let memoriesService = ChatMemoriesService()
 
     // MARK: State
     private var uploaded: [GalleryItem] = []           // from server, newest first
     private var pending: [GalleryItem] = []            // uploading / failed, newest first
     private var pendingPayloads: [String: UploadPayload] = [:]
-    private var knownMessageIds = Set<String>()        // ALL message ids seen (text too)
+    /// Totals from the server (imagesCount / videosCount), so the summary is
+    /// correct even before every page has been loaded.
+    private var serverCounts: (photos: Int, videos: Int)?
 
     private(set) var filter: GalleryFilter = .all
     private(set) var sections: [GallerySection] = []
@@ -175,9 +191,10 @@ final class ChatGalleryPresenter {
 
     // MARK: Init
 
-    init(roomId: String, view: ChatGalleryView?) {
+    init(roomId: String, view: ChatGalleryView?, canDeleteAll: Bool = false) {
         self.roomId = roomId
         self.view = view
+        self.canDeleteAll = canDeleteAll
     }
 
     // MARK: - Public: Loading
@@ -185,7 +202,6 @@ final class ChatGalleryPresenter {
     func load() {
         page = 1
         reachedEnd = false
-        knownMessageIds.removeAll()
         fetch(page: 1, reset: true)
     }
 
@@ -203,15 +219,15 @@ final class ChatGalleryPresenter {
         isLoading = true
         if uploaded.isEmpty && pending.isEmpty { view?.showLoading(true) }
 
-        service.fetchMessages(roomId: roomId, page: requestedPage) { [weak self] result in
+        memoriesService.fetchMemories(roomId: roomId, page: requestedPage, limit: Self.pageSize) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isLoading = false
                 self.view?.showLoading(false)
 
                 switch result {
-                case .success(let messages):
-                    self.handleFetched(messages, page: requestedPage, reset: reset)
+                case .success(let pageData):
+                    self.handleFetched(pageData, page: requestedPage, reset: reset)
                 case .failure(let error):
                     if self.uploaded.isEmpty && self.pending.isEmpty {
                         self.view?.showError(error.localizedDescription)
@@ -222,24 +238,26 @@ final class ChatGalleryPresenter {
         }
     }
 
-    private func handleFetched(_ messages: [ChatMessage], page: Int, reset: Bool) {
-        // A page with no message ids we haven't seen = the end. This also stops
-        // safely if the backend ignores `page` and returns the same page again.
-        let newMessages = messages.filter { !knownMessageIds.contains($0.id) }
-        newMessages.forEach { knownMessageIds.insert($0.id) }
-        if newMessages.isEmpty { reachedEnd = true }
+    private func handleFetched(_ pageData: ChatMemoriesPage, page: Int, reset: Bool) {
+        let memories = pageData.memories ?? []
+        let items = memories.compactMap(GalleryItem.init(memory:))
 
-        let media = newMessages.compactMap(GalleryItem.init(message:))
-        uploaded = (reset ? media : uploaded + media)
+        // Merge without duplicates (a memory can also arrive via our own upload).
+        let base = reset ? [] : uploaded
+        let existingIds = Set(base.map(\.id))
+        uploaded = (base + items.filter { !existingIds.contains($0.id) })
             .sorted { $0.createdAt > $1.createdAt }
         self.page = page
 
-        rebuild(animated: !reset)
+        // End of list: short page, or we already have everything the server has.
+        if memories.count < Self.pageSize { reachedEnd = true }
+        if let total = pageData.total, uploaded.count >= total { reachedEnd = true }
 
-        // Text-heavy chats: keep paging until there's enough media to fill the screen.
-        if !reachedEnd && visibleCount < Self.minItemsBeforeAutoPaging {
-            loadMoreIfNeeded()
+        if let photos = pageData.imagesCount, let videos = pageData.videosCount {
+            serverCounts = (photos, videos)
         }
+
+        rebuild(animated: !reset)
     }
 
     // MARK: - Public: Filter
@@ -306,6 +324,55 @@ final class ChatGalleryPresenter {
         rebuild(animated: true)
     }
 
+    // MARK: - Public: Delete
+
+    func canDelete(_ item: GalleryItem) -> Bool {
+        item.state == .uploaded && (item.isMine || canDeleteAll)
+    }
+
+    /// Deletes one (single endpoint) or many (bulk endpoint) memories.
+    /// `completion` gets nil on success, or an error message to show.
+    func delete(ids: [String], completion: @escaping (String?) -> Void) {
+        let ids = ids.filter { id in item(id: id).map(canDelete) ?? false }
+        guard !ids.isEmpty else { completion("You can only delete your own memories."); return }
+
+        let finish: (Result<[String], Error>) -> Void = { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let deletedIds):
+                    self.removeDeleted(ids: deletedIds)
+                    completion(nil)
+                case .failure(let error):
+                    completion(error.localizedDescription)
+                }
+            }
+        }
+
+        if ids.count == 1 {
+            memoriesService.deleteMemory(roomId: roomId, memoryId: ids[0]) { result in
+                finish(result.map { _ in ids })
+            }
+        } else {
+            memoriesService.deleteMemories(roomId: roomId, memoryIds: ids) { result in
+                finish(result.map { $0.deletedIds ?? ids })
+            }
+        }
+    }
+
+    private func removeDeleted(ids: [String]) {
+        let deleted = Set(ids)
+        let removed = uploaded.filter { deleted.contains($0.id) }
+        uploaded.removeAll { deleted.contains($0.id) }
+
+        if let counts = serverCounts {
+            let photos = removed.filter { $0.kind == .photo }.count
+            let videos = removed.count - photos
+            serverCounts = (max(0, counts.photos - photos), max(0, counts.videos - videos))
+        }
+        rebuild(animated: true)
+    }
+
     // MARK: - Upload pipeline
 
     private func startUpload(item: GalleryItem, payload: UploadPayload) {
@@ -320,71 +387,59 @@ final class ChatGalleryPresenter {
     private func performUpload(id: String, payload: UploadPayload) {
         // Large video files are read off the main thread.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let isPhoto: Bool
-            let data: Data?
+            let file: MemoryUploadFile?
             switch payload {
-            case .photo(let d):
-                isPhoto = true
-                data = d
+            case .photo(let data):
+                file = .photo(data)
             case .video(let url):
-                isPhoto = false
-                data = try? Data(contentsOf: url)
+                file = (try? Data(contentsOf: url)).map { MemoryUploadFile.video($0, fileURL: url) }
             }
 
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard let data else {
+                guard let file else {
                     self.markFailed(id: id)
                     return
                 }
 
-                // 1) Upload the file — same helper the chat screen uses.
-                User.new().uploadImage(isPhoto, data) { [weak self] fileURL, code in
+                // POST /chat/:roomId/memories/upload (multipart "files")
+                self.memoriesService.uploadMemory(roomId: self.roomId, file: file) { [weak self] result in
                     DispatchQueue.main.async {
                         guard let self else { return }
-                        guard code == Constants.APIResponseCodes.statusCodeSuccessfull,
-                              !fileURL.isEmpty else {
+                        switch result {
+                        case .success(let memory):
+                            self.finishUpload(tempId: id, memory: memory)
+                        case .failure:
                             self.markFailed(id: id)
-                            return
                         }
-                        // 2) Post it to the chat so everyone in the room sees it.
-                        self.sendToChat(id: id, fileURL: fileURL, isPhoto: isPhoto)
                     }
                 }
             }
         }
     }
 
-    private func sendToChat(id: String, fileURL: String, isPhoto: Bool) {
-        service.sendMessage(roomId: roomId,
-                            content: fileURL,
-                            contentType: isPhoto ? "image" : "video") { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                switch result {
-                case .success(let message):
-                    self.finishUpload(tempId: id, message: message, fileURL: fileURL)
-                case .failure:
-                    self.markFailed(id: id)
-                }
-            }
-        }
-    }
-
-    private func finishUpload(tempId: String, message: ChatMessage, fileURL: String) {
+    private func finishUpload(tempId: String, memory: ChatMemory) {
         guard let index = pending.firstIndex(where: { $0.id == tempId }) else { return }
         var local = pending.remove(at: index)
 
-        // Prefer the server's version; fall back to the local one marked as uploaded.
-        let final: GalleryItem
-        if let serverItem = GalleryItem(message: message) {
+        // Prefer the server's version; keep the local preview so the cell doesn't flash.
+        var final: GalleryItem
+        if let serverItem = GalleryItem(memory: memory) {
             final = serverItem
+            final.localPreview = local.localPreview
+            final.videoDuration = local.videoDuration
         } else {
-            local.remoteURL = fileURL
+            local.remoteURL = memory.mediaUrl
+            local.localVideoURL = nil
             local.state = .uploaded
             final = local
         }
-        knownMessageIds.insert(message.id)
+
+        if let counts = serverCounts {
+            serverCounts = final.kind == .photo
+                ? (counts.photos + 1, counts.videos)
+                : (counts.photos, counts.videos + 1)
+        }
         uploaded.removeAll { $0.id == final.id }
         uploaded.insert(final, at: 0)
 
@@ -435,8 +490,16 @@ final class ChatGalleryPresenter {
             return GallerySection(id: key, title: title, items: items)
         }
 
-        let photos = all.filter { $0.kind == .photo }.count
-        let videos = all.filter { $0.kind == .video }.count
+        // Server totals + anything still uploading; falls back to what's loaded.
+        let photos: Int
+        let videos: Int
+        if let counts = serverCounts {
+            photos = counts.photos + pending.filter { $0.kind == .photo }.count
+            videos = counts.videos + pending.filter { $0.kind == .video }.count
+        } else {
+            photos = all.filter { $0.kind == .photo }.count
+            videos = all.filter { $0.kind == .video }.count
+        }
         view?.updateSummary(Self.summary(photos: photos, videos: videos))
         view?.render(sections: sections, animated: animated)
         view?.showEmptyState(sections.isEmpty && !isLoading)

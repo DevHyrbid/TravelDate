@@ -612,7 +612,7 @@ final class MatchCardView: UIView {
         updateTravelStyleIcons(group.travelStyle)
 
         pill1.setText(formatDateRange(from: group.startDate, to: group.endDate))
-        pill2.setText("Avg age: \(group.preferences?.minAge ?? 0)-\(group.preferences?.minAge ?? 0)")
+        pill2.setText("Avg age: \(group.preferences?.minAge ?? 0)-\(group.preferences?.maxAge ?? 0)")
         pill3.setText("\(group.members?.count ?? 0) travelers")
         pill4.setText(group.destination ?? "Bali, Japan")
 

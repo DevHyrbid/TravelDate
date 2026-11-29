@@ -246,7 +246,7 @@ final class ChatMessageVc: BaseClassVc {
         headerView.onProfile = { [weak self] in self?.handleProfileTapped() }
         headerView.onMore    = { [weak self] in self?.handleMoreTapped() }
         headerView.onGallery = { [weak self] in self?.openTripMemories() }
-        headerView.setGalleryVisible(tripGroupId != nil)
+        headerView.setGalleryVisible(true)   // Memories: group, direct and match chats
     }
 
     private func setupTable() {
@@ -509,15 +509,29 @@ final class ChatMessageVc: BaseClassVc {
 
     private func openTripMemories() {
         view.endEditing(true)
-        guard let groupId = tripGroupId else { return }
-        let memories = TripMemoriesViewController(
-            groupId: groupId,
-            tripTitle: roomTitle,
-            tripStart: nil,          // pass trip dates if you have them here for "Day N" headers
-            tripEnd: nil,
-            creatorId: nil           // pass the trip creator id to let them delete any memory
-        )
-        navigationController?.pushViewController(memories, animated: true)
+//        let memories = TripMemoriesViewController(
+//            groupId: groupId,
+//            tripTitle: roomTitle,
+//            tripStart: nil,          // pass trip dates if you have them here for "Day N" headers
+//            tripEnd: nil,
+//            creatorId: nil           // pass the trip creator id to let them delete any memory
+//        )
+//        navigationController?.pushViewController(memories, animated: true)
+ 
+        guard let roomId = viewModel.roomId, !roomId.isEmpty else { return }
+        let gallery = ChatGalleryViewController(roomId: roomId,
+                                                roomTitle: roomTitle,
+                                                canDeleteAll: isCurrentUserAdmin)
+            navigationController?.pushViewController(gallery, animated: true)
+
+    }
+
+    /// Group creator/admin can delete anyone's memories (same "role" field didTapManageGroup reads).
+    private var isCurrentUserAdmin: Bool {
+        let myId = User.curentUser?.id ?? ""
+        return viewModel.participants.toJSON().contains {
+            ($0["userId"] as? String) == myId && ($0["role"] as? String) == "ADMIN"
+        }
     }
 
     private func handleMoreTapped() {
