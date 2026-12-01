@@ -9,12 +9,8 @@
 //      let vc = ChatGalleryViewController(roomId: roomId, roomTitle: roomTitle)
 //      navigationController?.pushViewController(vc, animated: true)
 //
-//  NOTE: Saving to Photos requires `NSPhotoLibraryAddUsageDescription` in Info.plist,
-//  e.g. "Save trip memories to your photo library."
-//
 
 import UIKit
-import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 import Kingfisher
@@ -44,16 +40,12 @@ final class ChatGalleryViewController: UIViewController {
     private let roomTitle: String
     private let canDeleteAll: Bool
     private var isSelecting = false
-    private var isSaving = false
 
     // MARK: - UI
 
     private let backButton = UIButton(type: .system)
     private let selectButton = UIButton(type: .system)
-    private let selectAllButton = UIButton(type: .system)
     private let deleteButton = UIButton(type: .system)
-    private let downloadButton = UIButton(type: .system)
-    private let selectionBar = UIStackView()
     private let titleLabel = UILabel()
     private let summaryLabel = UILabel()
     private let filterBar = FilterPillBar(filters: GalleryFilter.allCases)
@@ -121,58 +113,18 @@ private extension ChatGalleryViewController {
         selectButton.isHidden = true
         selectButton.addTarget(self, action: #selector(selectTapped), for: .touchUpInside)
 
-        selectAllButton.setTitle("Select All", for: .normal)
-        selectAllButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        selectAllButton.tintColor = .white
-        selectAllButton.backgroundColor = UIColor.white.withAlphaComponent(0.1)
-        selectAllButton.layer.cornerRadius = 18
-        selectAllButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-        selectAllButton.isHidden = true
-        selectAllButton.addTarget(self, action: #selector(selectAllTapped), for: .touchUpInside)
-
-        // Selection bar: [Save] [Delete] — compact pills
-        let pillFont = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        let pillSymbol = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        let pillInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
-        let fontTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var attributes = attributes
-            attributes.font = pillFont
-            return attributes
-        }
-
-        var downloadConfig = UIButton.Configuration.filled()
-        downloadConfig.title = "Save"
-        downloadConfig.image = UIImage(systemName: "arrow.down.to.line", withConfiguration: pillSymbol)
-        downloadConfig.imagePadding = 6
-        downloadConfig.baseBackgroundColor = .white
-        downloadConfig.baseForegroundColor = .black
-        downloadConfig.cornerStyle = .capsule
-        downloadConfig.contentInsets = pillInsets
-        downloadConfig.titleTextAttributesTransformer = fontTransformer
-        downloadConfig.titleLineBreakMode = .byTruncatingTail
-        downloadButton.configuration = downloadConfig
-        downloadButton.accessibilityLabel = "Save selected to Photos"
-        downloadButton.addTarget(self, action: #selector(downloadSelectedTapped), for: .touchUpInside)
-
         var deleteConfig = UIButton.Configuration.filled()
         deleteConfig.title = "Delete"
-        deleteConfig.image = UIImage(systemName: "trash", withConfiguration: pillSymbol)
+        deleteConfig.image = UIImage(systemName: "trash")
         deleteConfig.imagePadding = 6
         deleteConfig.baseBackgroundColor = .systemRed
         deleteConfig.baseForegroundColor = .white
         deleteConfig.cornerStyle = .capsule
-        deleteConfig.contentInsets = pillInsets
-        deleteConfig.titleTextAttributesTransformer = fontTransformer
-        deleteConfig.titleLineBreakMode = .byTruncatingTail
+        deleteConfig.contentInsets = .init(top: 14, leading: 24, bottom: 14, trailing: 24)
         deleteButton.configuration = deleteConfig
+        deleteButton.alpha = 0
+        deleteButton.isHidden = true
         deleteButton.addTarget(self, action: #selector(deleteSelectedTapped), for: .touchUpInside)
-
-        selectionBar.axis = .horizontal
-        selectionBar.spacing = 10
-        selectionBar.addArrangedSubview(downloadButton)
-        selectionBar.addArrangedSubview(deleteButton)
-        selectionBar.alpha = 0
-        selectionBar.isHidden = true
 
         titleLabel.text = "Memories"
         titleLabel.font = .systemFont(ofSize: 28, weight: .bold)
@@ -225,7 +177,7 @@ private extension ChatGalleryViewController {
         titleStack.axis = .vertical
         titleStack.spacing = 2
 
-        [backButton, selectButton, selectAllButton, titleStack, filterBar, collectionView, loadingIndicator, emptyView, addButton, selectionBar].forEach {
+        [backButton, selectButton, titleStack, filterBar, collectionView, loadingIndicator, emptyView, addButton, deleteButton].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
         }
@@ -241,13 +193,8 @@ private extension ChatGalleryViewController {
             selectButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             selectButton.heightAnchor.constraint(equalToConstant: 36),
 
-            selectAllButton.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
-            selectAllButton.trailingAnchor.constraint(equalTo: selectButton.leadingAnchor, constant: -8),
-            selectAllButton.heightAnchor.constraint(equalToConstant: 36),
-
-            selectionBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            selectionBar.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -16),
-            selectionBar.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+            deleteButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            deleteButton.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -16),
 
             titleStack.topAnchor.constraint(equalTo: backButton.bottomAnchor, constant: 14),
             titleStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
@@ -345,80 +292,6 @@ private extension ChatGalleryViewController {
     @objc func addTapped() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
 
-        // No camera (e.g. Simulator) → go straight to the library.
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            presentLibraryPicker()
-            return
-        }
-
-        let sheet = UIAlertController(title: "Add memories", message: nil, preferredStyle: .actionSheet)
-        let camera = UIAlertAction(title: "Take Photo or Video", style: .default) { [weak self] _ in
-            self?.presentCameraIfAllowed()
-        }
-        camera.setValue(UIImage(systemName: "camera"), forKey: "image")
-        let library = UIAlertAction(title: "Choose from Library", style: .default) { [weak self] _ in
-            self?.presentLibraryPicker()
-        }
-        library.setValue(UIImage(systemName: "photo.on.rectangle"), forKey: "image")
-        sheet.addAction(camera)
-        sheet.addAction(library)
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        if let popover = sheet.popoverPresentationController {
-            let anchor: UIView = addButton.alpha > 0 ? addButton : view
-            popover.sourceView = anchor
-            popover.sourceRect = anchor === view
-                ? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
-                : anchor.bounds
-        }
-        sheet.view.tintColor = GalleryTheme.accent
-        present(sheet, animated: true)
-    }
-
-    // MARK: Camera
-
-    func presentCameraIfAllowed() {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            presentCamera()
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                DispatchQueue.main.async { [weak self] in
-                    granted ? self?.presentCamera() : self?.showCameraAccessDenied()
-                }
-            }
-        default:
-            showCameraAccessDenied()
-        }
-    }
-
-    func presentCamera() {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
-        picker.cameraCaptureMode = .photo
-        picker.videoQuality = .typeHigh
-        picker.delegate = self
-        picker.modalPresentationStyle = .fullScreen
-        present(picker, animated: true)
-    }
-
-    func showCameraAccessDenied() {
-        let alert = UIAlertController(
-            title: "Allow camera access",
-            message: "To capture memories, allow TravelDate to use the camera in Settings.",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Not Now", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { _ in
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
-            }
-        })
-        present(alert, animated: true)
-    }
-
-    // MARK: Library
-
-    func presentLibraryPicker() {
         // PHPicker needs no photo-library permission prompt.
         var config = PHPickerConfiguration()
         config.filter = .any(of: [.images, .videos])
@@ -429,7 +302,7 @@ private extension ChatGalleryViewController {
         present(picker, animated: true)
     }
 
-    // MARK: Select mode
+    // MARK: Select / bulk delete
 
     @objc func selectTapped() {
         setSelecting(!isSelecting)
@@ -444,86 +317,32 @@ private extension ChatGalleryViewController {
             }
         }
         selectButton.setTitle(on ? "Cancel" : "Select", for: .normal)
-        selectAllButton.isHidden = !on
-        selectionBar.isHidden = false
+        deleteButton.isHidden = false
         UIView.animate(withDuration: 0.2) {
             self.addButton.alpha = on ? 0 : 1
-            self.selectionBar.alpha = on ? 1 : 0
+            self.deleteButton.alpha = on ? 1 : 0
         } completion: { _ in
-            self.selectionBar.isHidden = !self.isSelecting
+            self.deleteButton.isHidden = !self.isSelecting
         }
-        updateSelectionButtons()
+        updateDeleteButton()
     }
 
-    /// Selected items in grid order.
-    func selectedItems() -> [GalleryItem] {
-        (collectionView.indexPathsForSelectedItems ?? [])
-            .sorted()
-            .compactMap { dataSource.itemIdentifier(for: $0) }
-            .compactMap { presenter.item(id: $0) }
+    func updateDeleteButton() {
+        let count = collectionView.indexPathsForSelectedItems?.count ?? 0
+        deleteButton.configuration?.title = count > 0 ? "Delete (\(count))" : "Delete"
+        deleteButton.isEnabled = count > 0
     }
-
-    func updateSelectionButtons() {
-        let selected = selectedItems()
-        let savable = selected.filter { $0.state == .uploaded }.count
-        let deletable = selected.filter { presenter.canDelete($0) }.count
-
-        if !isSaving {
-            downloadButton.configuration?.title = savable > 0 ? "Save (\(savable))" : "Save"
-        }
-        downloadButton.isEnabled = savable > 0 && !isSaving
-
-        deleteButton.configuration?.title = deletable > 0 ? "Delete (\(deletable))" : "Delete"
-        deleteButton.isEnabled = deletable > 0 && !isSaving
-
-        let selectable = selectableIndexPaths()
-        let allSelected = !selectable.isEmpty
-            && Set(collectionView.indexPathsForSelectedItems ?? []).isSuperset(of: selectable)
-        selectAllButton.setTitle(allSelected ? "Deselect All" : "Select All", for: .normal)
-        selectAllButton.isEnabled = !selectable.isEmpty && !isSaving
-    }
-
-    /// Items that may be picked in Select mode: anything uploaded (to save) or deletable by you.
-    func isSelectable(_ item: GalleryItem) -> Bool {
-        item.state == .uploaded || presenter.canDelete(item)
-    }
-
-    func selectableIndexPaths() -> [IndexPath] {
-        dataSource.snapshot().itemIdentifiers.compactMap { id in
-            guard let item = presenter.item(id: id), isSelectable(item) else { return nil }
-            return dataSource.indexPath(for: id)
-        }
-    }
-
-    @objc func selectAllTapped() {
-        UISelectionFeedbackGenerator().selectionChanged()
-        let selectable = selectableIndexPaths()
-        let selected = Set(collectionView.indexPathsForSelectedItems ?? [])
-        if selected.isSuperset(of: selectable) {
-            selected.forEach { collectionView.deselectItem(at: $0, animated: false) }
-        } else {
-            selectable.forEach { collectionView.selectItem(at: $0, animated: false, scrollPosition: []) }
-        }
-        updateSelectionButtons()
-    }
-
-    // MARK: Bulk delete
 
     @objc func deleteSelectedTapped() {
-        let selected = selectedItems()
-        let ids = selected.filter { presenter.canDelete($0) }.map(\.id)
+        let ids = (collectionView.indexPathsForSelectedItems ?? [])
+            .compactMap { dataSource.itemIdentifier(for: $0) }
         guard !ids.isEmpty else { return }
 
         let noun = ids.count == 1 ? "memory" : "memories"
-        var message = "They'll be removed for everyone in this chat. This can't be undone."
-        let skipped = selected.count - ids.count
-        if skipped > 0 {
-            message += "\n\n\(skipped) selected \(skipped == 1 ? "item was" : "items were") shared by others and will be kept."
-        }
-
-        let alert = UIAlertController(title: "Delete \(ids.count) \(noun)?",
-                                      message: message,
-                                      preferredStyle: .alert)
+        let alert = UIAlertController(
+            title: "Delete \(ids.count) \(noun)?",
+            message: "They'll be removed for everyone in this chat. This can't be undone.",
+            preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
             guard let self else { return }
@@ -532,135 +351,13 @@ private extension ChatGalleryViewController {
                 guard let self else { return }
                 if let error {
                     self.showError(error)
-                    self.updateSelectionButtons()
+                    self.updateDeleteButton()
                 } else {
                     self.setSelecting(false)
                 }
             }
         })
         present(alert, animated: true)
-    }
-
-    // MARK: Bulk save to Photos
-
-    @objc func downloadSelectedTapped() {
-        let items = selectedItems().filter { $0.state == .uploaded }
-        guard !items.isEmpty, !isSaving else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-
-        Task { [weak self] in
-            guard await MemorySaver.requestAccess() else {
-                self?.showPhotosAccessDenied()
-                return
-            }
-            guard let self else { return }
-
-            self.setSaving(true)
-            self.updateSavingProgress(done: 0, total: items.count)
-
-            let result = await MemorySaver.save(items) { [weak self] done in
-                self?.updateSavingProgress(done: done, total: items.count)
-            }
-
-            self.setSaving(false)
-            self.finishSaving(saved: result.saved, failed: result.failed)
-        }
-    }
-
-    func setSaving(_ on: Bool) {
-        isSaving = on
-        downloadButton.configuration?.showsActivityIndicator = on
-        selectButton.isEnabled = !on
-        selectAllButton.isEnabled = !on
-        collectionView.isUserInteractionEnabled = !on
-        updateSelectionButtons()
-    }
-
-    func updateSavingProgress(done: Int, total: Int) {
-        guard isSaving else { return }
-        downloadButton.configuration?.title = total > 1 ? "Saving \(min(done + 1, total)) of \(total)…" : "Saving…"
-    }
-
-    func finishSaving(saved: Int, failed: Int) {
-        if failed == 0 {
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            setSelecting(false)
-            showToast(saved == 1 ? "Saved to Photos" : "\(saved) saved to Photos")
-        } else {
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            setSelecting(false)
-            let total = saved + failed
-            let alert = UIAlertController(
-                title: saved == 0 ? "Couldn't save" : "Saved \(saved) of \(total)",
-                message: "\(failed) \(failed == 1 ? "item" : "items") couldn't be downloaded. Check your connection and try again.",
-                preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
-            present(alert, animated: true)
-        }
-    }
-
-    func showPhotosAccessDenied() {
-        let alert = UIAlertController(
-            title: "Allow access to Photos",
-            message: "To save memories, allow TravelDate to add photos in Settings.",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Not Now", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { _ in
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
-            }
-        })
-        present(alert, animated: true)
-    }
-
-    func showToast(_ text: String) {
-        let icon = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
-        icon.tintColor = .systemGreen
-        icon.preferredSymbolConfiguration = .init(pointSize: 16, weight: .semibold)
-        let label = UILabel()
-        label.text = text
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
-        label.textColor = .white
-
-        let stack = UIStackView(arrangedSubviews: [icon, label])
-        stack.spacing = 8
-        stack.alignment = .center
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.directionalLayoutMargins = .init(top: 12, leading: 18, bottom: 12, trailing: 18)
-
-        let toast = UIView()
-        toast.backgroundColor = GalleryTheme.surface
-        toast.layer.cornerRadius = 22
-        toast.layer.borderWidth = 1
-        toast.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
-        toast.alpha = 0
-        toast.isUserInteractionEnabled = false
-        toast.translatesAutoresizingMaskIntoConstraints = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        toast.addSubview(stack)
-        view.addSubview(toast)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: toast.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: toast.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: toast.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: toast.trailingAnchor),
-            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -90),
-        ])
-
-        UIAccessibility.post(notification: .announcement, argument: text)
-        toast.transform = CGAffineTransform(translationX: 0, y: 12)
-        UIView.animate(withDuration: 0.25) {
-            toast.alpha = 1
-            toast.transform = .identity
-        } completion: { _ in
-            UIView.animate(withDuration: 0.25, delay: 1.8) {
-                toast.alpha = 0
-            } completion: { _ in
-                toast.removeFromSuperview()
-            }
-        }
     }
 
     // MARK: Viewer
@@ -712,7 +409,7 @@ extension ChatGalleryViewController: ChatGalleryView {
         })
         dataSource.apply(snapshot, animatingDifferences: animated)
         refreshControl.endRefreshing()
-        if isSelecting { updateSelectionButtons() }
+        if isSelecting { updateDeleteButton() }
     }
 
     func reloadItem(id: String) {
@@ -757,21 +454,21 @@ extension ChatGalleryViewController: ChatGalleryView {
 
 extension ChatGalleryViewController: UICollectionViewDelegate {
 
-    /// In Select mode, uploaded items can be picked (to save), plus anything you're allowed to delete.
+    /// In Select mode only items you're allowed to delete can be picked.
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         guard isSelecting else { return true }
         guard let id = dataSource.itemIdentifier(for: indexPath),
               let item = presenter.item(id: id) else { return false }
-        return isSelectable(item)
+        return presenter.canDelete(item)
     }
 
     func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
-        if isSelecting { updateSelectionButtons() }
+        if isSelecting { updateDeleteButton() }
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         if isSelecting {
-            updateSelectionButtons()
+            updateDeleteButton()
             return
         }
         // Normal mode: a tap is an action, not a selection.
@@ -827,144 +524,6 @@ extension ChatGalleryViewController: PHPickerViewControllerDelegate {
                 }
             }
         }
-    }
-}
-
-// MARK: - Camera capture
-
-extension ChatGalleryViewController: UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-
-    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-        picker.dismiss(animated: true)
-    }
-
-    func imagePickerController(_ picker: UIImagePickerController,
-                               didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-        picker.dismiss(animated: true)
-
-        let mediaType = info[.mediaType] as? String
-        if mediaType == UTType.movie.identifier, let url = info[.mediaURL] as? URL {
-            // The camera's temp file can be cleaned up by the system — keep our own copy.
-            let copy = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension(url.pathExtension.isEmpty ? "mov" : url.pathExtension)
-            do {
-                try FileManager.default.copyItem(at: url, to: copy)
-                presenter.upload(videoAt: copy)
-            } catch {
-                showError("Couldn't use that video. Please try again.")
-            }
-        } else if let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage {
-            presenter.upload(photo: image)
-        }
-    }
-}
-
-// MARK: - Save to Photos
-
-/// Downloads original files and adds them to the user's photo library (add-only access).
-private enum MemorySaver {
-
-    /// How many downloads run at once.
-    private static let maxConcurrent = 3
-
-    static func requestAccess() async -> Bool {
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        return status == .authorized || status == .limited
-    }
-
-    /// Saves every item; `progress` is called on the main actor with the number finished so far.
-    static func save(_ items: [GalleryItem],
-                     progress: @escaping @MainActor (Int) -> Void) async -> (saved: Int, failed: Int) {
-        var saved = 0
-        var failed = 0
-
-        await withTaskGroup(of: Bool.self) { group in
-            var iterator = items.makeIterator()
-            for _ in 0..<min(maxConcurrent, items.count) {
-                if let item = iterator.next() {
-                    group.addTask { await saveOne(item) }
-                }
-            }
-            for await ok in group {
-                if ok { saved += 1 } else { failed += 1 }
-                await progress(saved + failed)
-                if let next = iterator.next() {
-                    group.addTask { await saveOne(next) }
-                }
-            }
-        }
-        return (saved, failed)
-    }
-
-    private static func saveOne(_ item: GalleryItem) async -> Bool {
-        do {
-            let (file, isTemp) = try await sourceFile(for: item)
-            defer { if isTemp { try? FileManager.default.removeItem(at: file) } }
-
-            let resourceType: PHAssetResourceType = item.kind == .video ? .video : .photo
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    let request = PHAssetCreationRequest.forAsset()
-                    request.addResource(with: resourceType, fileURL: file, options: nil)
-                }
-            } catch let saveError where item.kind == .photo {
-                // Formats Photos won't import directly (e.g. WebP) — decode and re-encode.
-                guard let image = UIImage(contentsOfFile: file.path) else { throw saveError }
-                try await PHPhotoLibrary.shared().performChanges {
-                    _ = PHAssetChangeRequest.creationRequestForAsset(from: image)
-                }
-            }
-            return true
-        } catch {
-            print("❌ MEMORY SAVE FAILED:", item.id, error.localizedDescription)
-            return false
-        }
-    }
-
-    /// A local file for the item: downloaded original, else local video, else local preview image.
-    private static func sourceFile(for item: GalleryItem) async throws -> (url: URL, isTemp: Bool) {
-        if let remote = item.remoteURL, let url = ChatMediaURL.resolved(remote) {
-            let (downloaded, response) = try await URLSession.shared.download(from: url)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                try? FileManager.default.removeItem(at: downloaded)
-                throw URLError(.badServerResponse)
-            }
-            let destination = tempURL(extension: fileExtension(for: url, response: response, isVideo: item.kind == .video))
-            try FileManager.default.moveItem(at: downloaded, to: destination)
-            return (destination, true)
-        }
-
-        if item.kind == .video, let local = item.localVideoURL,
-           FileManager.default.fileExists(atPath: local.path) {
-            return (local, false)
-        }
-
-        if item.kind == .photo, let preview = item.localPreview,
-           let data = preview.jpegData(compressionQuality: 0.95) {
-            let destination = tempURL(extension: "jpg")
-            try data.write(to: destination)
-            return (destination, true)
-        }
-
-        throw URLError(.fileDoesNotExist)
-    }
-
-    /// Photos picks the format from the file extension, so make sure there is a correct one.
-    private static func fileExtension(for url: URL, response: URLResponse, isVideo: Bool) -> String {
-        let fromPath = url.pathExtension.lowercased()
-        if !fromPath.isEmpty { return fromPath }
-        if let mime = response.mimeType,
-           let ext = UTType(mimeType: mime)?.preferredFilenameExtension {
-            return ext
-        }
-        return isVideo ? "mp4" : "jpg"
-    }
-
-    private static func tempURL(extension ext: String) -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(ext)
     }
 }
 
@@ -1112,11 +671,21 @@ private final class GalleryCell: UICollectionViewCell {
                     ])
                 }
             case .video:
-                let id = item.id
-                ChatVideoThumbnailLoader.loadRemote(remote) { [weak self] thumbnail in
-                    guard let self, self.representedId == id else { return }   // cell was reused
-                    UIView.transition(with: self.imageView, duration: 0.2, options: .transitionCrossDissolve) {
-                        self.imageView.image = thumbnail
+                if let thumb = item.thumbnailURL, let url = MemoryVideoCache.resolvedURL(thumb) {
+                    // Fastest: small image made by the server.
+                    imageView.kf.setImage(with: url, options: [
+                        .processor(DownsamplingImageProcessor(size: CGSize(width: 300, height: 300))),
+                        .scaleFactor(UIScreen.main.scale),
+                        .transition(.fade(0.2)),
+                    ])
+                } else {
+                    // Saved thumbnail on disk, else download the video once and grab a frame.
+                    let id = item.id
+                    MemoryThumbnailCache.videoThumbnail(remote: remote) { [weak self] thumbnail in
+                        guard let self, self.representedId == id, let thumbnail else { return }   // cell was reused
+                        UIView.transition(with: self.imageView, duration: 0.2, options: .transitionCrossDissolve) {
+                            self.imageView.image = thumbnail
+                        }
                     }
                 }
             }
@@ -1268,7 +837,7 @@ private final class GalleryEmptyView: UIView {
         title.textAlignment = .center
 
         let message = UILabel()
-        message.text = "Got photos or videos? Share your trips highlights with everyone in the chat !"
+        message.text = "Share photos and videos from your trip. Everyone in this chat will see them here."
         message.font = .systemFont(ofSize: 15)
         message.textColor = GalleryTheme.secondaryText
         message.textAlignment = .center
@@ -1326,6 +895,7 @@ private final class GalleryViewerController: UIViewController {
 
     private let deleteButton = UIButton(type: .system)
     private var playerStatusObservation: NSKeyValueObservation?
+    private let videoLoadingIndicator = UIActivityIndicatorView(style: .large)
 
     private lazy var pager: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
@@ -1447,6 +1017,16 @@ private final class GalleryViewerController: UIViewController {
         swipeDown.direction = .down
         view.addGestureRecognizer(swipeDown)
 
+        // Spinner shown while a video downloads before playing.
+        videoLoadingIndicator.color = .white
+        videoLoadingIndicator.hidesWhenStopped = true
+        videoLoadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(videoLoadingIndicator)
+        NSLayoutConstraint.activate([
+            videoLoadingIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            videoLoadingIndicator.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 70),
+        ])
+
         updateInfo()
     }
 
@@ -1479,29 +1059,65 @@ private final class GalleryViewerController: UIViewController {
 
     // MARK: Video playback
 
+    /// Downloads the video first (cached on disk), then plays the local file.
+    /// Streaming directly from the server spins forever because it doesn't
+    /// support the byte-range requests AVPlayer streams with.
     fileprivate func playVideo(_ item: GalleryItem) {
-        let url = item.localVideoURL ?? item.remoteURL.flatMap { ChatMediaURL.resolved($0) }
-        guard let url else {
+        if let local = item.localVideoURL {          // just picked, still on this phone
+            presentPlayer(with: local)
+            return
+        }
+        guard let remote = MemoryVideoCache.resolvedURL(item.remoteURL) else {
             print("❌ MEMORY VIDEO: no playable URL for", item.id, item.remoteURL ?? "nil")
             return
         }
-        print("▶️ MEMORY VIDEO:", url.absoluteString)
+        guard !videoLoadingIndicator.isAnimating else { return }   // already downloading
 
-        // Without this, video is silent when the phone's ring/silent switch is on.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-
-        let player = AVPlayer(url: url)
-        playerStatusObservation = player.currentItem?.observe(\.status, options: [.new]) { playerItem, _ in
-            if playerItem.status == .failed {
-                print("❌ MEMORY VIDEO FAILED:", url.absoluteString,
-                      playerItem.error?.localizedDescription ?? "unknown error")
+        videoLoadingIndicator.startAnimating()
+        MemoryVideoCache.file(for: remote) { [weak self] local in
+            guard let self else { return }
+            self.videoLoadingIndicator.stopAnimating()
+            guard let local else {
+                let alert = UIAlertController(title: "Couldn't load video",
+                                              message: "Check your connection and try again.",
+                                              preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(alert, animated: true)
+                return
             }
+            self.presentPlayer(with: local)
         }
+    }
 
-        let controller = AVPlayerViewController()
-        controller.player = player
-        present(controller, animated: true) {
-            player.play()
+    private func presentPlayer(with url: URL) {
+        print("▶️ MEMORY VIDEO PLAY:", url.absoluteString)
+
+        // Audio session changes can block, so do it off the main thread,
+        // then open the player back on main.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let session = AVAudioSession.sharedInstance()
+            // Without .playback, video is silent when the phone's ring/silent switch is on.
+            if session.category != .playback {
+                try? session.setCategory(.playback, mode: .moviePlayback)
+            }
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+
+                let player = AVPlayer(url: url)
+                self.playerStatusObservation = player.currentItem?.observe(\.status, options: [.new]) { playerItem, _ in
+                    if playerItem.status == .failed {
+                        // Downloaded fine but still can't play → the file's format/codec.
+                        print("❌ MEMORY VIDEO FAILED:", playerItem.error?.localizedDescription ?? "unknown error")
+                    }
+                }
+
+                let controller = AVPlayerViewController()
+                controller.player = player
+                self.present(controller, animated: true) {
+                    player.play()
+                }
+            }
         }
     }
 
@@ -1692,10 +1308,14 @@ private final class ViewerCell: UICollectionViewCell, UIScrollViewDelegate {
                 imageView.kf.setImage(with: url, options: [.transition(.fade(0.2))])
             }
         case .video:
-            let id = item.id
-            ChatVideoThumbnailLoader.loadRemote(remote) { [weak self] thumbnail in
-                guard let self, self.item?.id == id else { return }
-                self.imageView.image = thumbnail
+            if let thumb = item.thumbnailURL, let url = MemoryVideoCache.resolvedURL(thumb) {
+                imageView.kf.setImage(with: url, options: [.transition(.fade(0.2))])
+            } else {
+                let id = item.id
+                MemoryThumbnailCache.videoThumbnail(remote: remote) { [weak self] thumbnail in
+                    guard let self, self.item?.id == id else { return }
+                    self.imageView.image = thumbnail
+                }
             }
         }
     }

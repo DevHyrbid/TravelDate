@@ -436,9 +436,10 @@ final class MatchCardView: UIView {
 
         // Title
 
-        let tH: CGFloat = 68
+        let tH: CGFloat = 60
 
-        let tY = pRow1Y - 8 - tH
+        // ICON SIZE was 8 and underneath  y: tY - 10  - iconSize,
+        let tY = pRow1Y  - tH
 
         titleLabel.frame = CGRect(x: 16, y: tY, width: W - 32, height: tH)
 
@@ -451,7 +452,7 @@ final class MatchCardView: UIView {
             + CGFloat(max(0, iconCount - 1)) * categoryIconsStackView.spacing
         categoryIconsStackView.frame = CGRect(
             x: 16,
-            y: tY - 10 - iconSize,
+            y: tY - iconSize - 5,
             width: min(iconWidth, max(0, W - 32)),
             height: iconSize
         )
@@ -970,19 +971,19 @@ final class MemberCell: UIView {
 
     // Small emoji icon circle
 
-    private let iconCircle: UIView = {
-
-        let v = UIView(); v.backgroundColor = UIColor(white: 0.15, alpha: 0.85)
-
-        v.layer.cornerRadius = 12; v.clipsToBounds = true; return v
-
-    }()
-
-    private let iconLabel: UILabel = {
-
-        let l = UILabel(); l.font = AppFont.regular(13.0); l.textAlignment = .center; return l
-
-    }()
+//    private let iconCircle: UIView = {
+//
+//        let v = UIView(); v.backgroundColor = UIColor(white: 0.15, alpha: 0.85)
+//
+//        v.layer.cornerRadius = 12; v.clipsToBounds = true; return v
+//
+//    }()
+//
+//    private let iconLabel: UILabel = {
+//
+//        let l = UILabel(); l.font = AppFont.regular(13.0); l.textAlignment = .center; return l
+//
+//    }()
 
 
 
@@ -1000,7 +1001,7 @@ final class MemberCell: UIView {
 
         addSubview(nameLabel);
 
-        addSubview(iconCircle); iconCircle.addSubview(iconLabel)
+//        addSubview(iconCircle); iconCircle.addSubview(iconLabel)
 
     }
 
@@ -1070,7 +1071,7 @@ final class MemberCell: UIView {
 
         // Avatar badge (pink circle, D letter)
 
-        let avSz: CGFloat = 24
+//        let avSz: CGFloat = 24
 
 //        avatarBadge.frame = CGRect(x: 10, y: H - avSz - 10, width: avSz, height: avSz)
 
@@ -1082,11 +1083,11 @@ final class MemberCell: UIView {
 
         // Icon circle next to avatar
 
-        let icSz: CGFloat = 24
-
-        iconCircle.frame = CGRect(x: 10 + avSz + 6, y: H - icSz - 10, width: icSz, height: icSz)
-
-        iconLabel.frame  = iconCircle.bounds
+//        let icSz: CGFloat = 24
+//
+//        iconCircle.frame = CGRect(x: 10 + avSz + 6, y: H - icSz - 10, width: icSz, height: icSz)
+//
+//        iconLabel.frame  = iconCircle.bounds
 
     }
 

@@ -11,6 +11,39 @@
 //
 
 import UIKit
+import AVFoundation
+
+// MARK: - Video compression
+
+/// Re-encodes a picked video to 720p H.264 MP4 before upload. A 1-minute
+/// 4K/1080p phone video is often 100–400 MB; at 720p it's usually 15–40 MB,
+/// which uploads far faster and won't hit request timeouts.
+enum MemoryVideoCompressor {
+
+    /// Calls `completion` (on a background queue) with the compressed file, or nil
+    /// if export failed — the caller then just uploads the original.
+    static func compress(_ inputURL: URL, completion: @escaping (URL?) -> Void) {
+        let asset = AVURLAsset(url: inputURL)
+        guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else {
+            completion(nil); return
+        }
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("mp4")
+        export.outputURL = outputURL
+        export.outputFileType = .mp4
+        export.shouldOptimizeForNetworkUse = true   // also makes the uploaded video start playing faster
+
+        export.exportAsynchronously {
+            if export.status == .completed {
+                completion(outputURL)
+            } else {
+                print("⚠️ MEMORY VIDEO COMPRESS FAILED:", export.error?.localizedDescription ?? "unknown")
+                completion(nil)
+            }
+        }
+    }
+}
 
 // MARK: - Notifications
 
@@ -60,6 +93,7 @@ struct GalleryItem {
     var localPreview: UIImage?      // photo, or video thumbnail, while uploading
     var localVideoURL: URL?         // picked video file, while uploading
     var videoDuration: Int?         // seconds (known for local picks)
+    var thumbnailURL: String?       // server-made video thumbnail (fastest), if the API sends one
     let senderId: String
     let senderName: String
     let createdAt: Date
@@ -101,6 +135,7 @@ struct GalleryItem {
         senderName = memory.user?.name ?? ""
         createdAt = ChatDate.parse(memory.createdAt)
         state = .uploaded
+        thumbnailURL = memory.thumbnailUrl
     }
 
     /// Optimistic local item shown instantly while uploading.
@@ -385,34 +420,40 @@ final class ChatGalleryPresenter {
     }
 
     private func performUpload(id: String, payload: UploadPayload) {
-        // Large video files are read off the main thread.
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let file: MemoryUploadFile?
-            switch payload {
-            case .photo(let data):
-                file = .photo(data)
-            case .video(let url):
-                file = (try? Data(contentsOf: url)).map { MemoryUploadFile.video($0, fileURL: url) }
-            }
+        switch payload {
+        case .photo(let data):
+            sendUpload(id: id, file: .photo(data))
 
+        case .video(let originalURL):
+            // 1) Shrink to 720p (falls back to the original file if that fails).
+            MemoryVideoCompressor.compress(originalURL) { [weak self] compressedURL in
+                let source = compressedURL ?? originalURL
+                // 2) Read the file off the main thread.
+                let file = (try? Data(contentsOf: source)).map { MemoryUploadFile.video($0, fileURL: source) }
+                if let compressedURL { try? FileManager.default.removeItem(at: compressedURL) }
+
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard let file else {
+                        self.markFailed(id: id)
+                        return
+                    }
+                    self.sendUpload(id: id, file: file)
+                }
+            }
+        }
+    }
+
+    /// POST /chat/:roomId/memories/upload (multipart "files")
+    private func sendUpload(id: String, file: MemoryUploadFile) {
+        memoriesService.uploadMemory(roomId: roomId, file: file) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard let file else {
+                switch result {
+                case .success(let memory):
+                    self.finishUpload(tempId: id, memory: memory)
+                case .failure:
                     self.markFailed(id: id)
-                    return
-                }
-
-                // POST /chat/:roomId/memories/upload (multipart "files")
-                self.memoriesService.uploadMemory(roomId: self.roomId, file: file) { [weak self] result in
-                    DispatchQueue.main.async {
-                        guard let self else { return }
-                        switch result {
-                        case .success(let memory):
-                            self.finishUpload(tempId: id, memory: memory)
-                        case .failure:
-                            self.markFailed(id: id)
-                        }
-                    }
                 }
             }
         }
@@ -428,6 +469,13 @@ final class ChatGalleryPresenter {
             final = serverItem
             final.localPreview = local.localPreview
             final.videoDuration = local.videoDuration
+            // The uploader already has the thumbnail — save it so this video
+            // never needs downloading just to show its tile.
+            if final.kind == .video,
+               let preview = local.localPreview,
+               let remote = MemoryVideoCache.resolvedURL(final.remoteURL) {
+                MemoryThumbnailCache.save(preview, for: remote)
+            }
         } else {
             local.remoteURL = memory.mediaUrl
             local.localVideoURL = nil
